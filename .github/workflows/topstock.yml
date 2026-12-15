@@ -1,0 +1,34 @@
+name: topstock-alert
+on:
+  schedule:
+    # 한국시간 평일 09:00~15:30, 5분마다 (UTC 00:00~06:30)
+    - cron: '*/5 0-5 * * 1-5'
+    - cron: '0-30/5 6 * * 1-5'
+  workflow_dispatch: {}
+concurrency:
+  group: topstock
+  cancel-in-progress: false
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: 상태 복원 (같은 날 중복 방지·이튿날 검증용)
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: topstock-state-${{ github.run_id }}
+          restore-keys: topstock-state-
+      - name: 탑스탁 스캔 & 텔레그램 발송
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+        run: python3 screen.py --auto
+      - name: 상태 저장
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: topstock-state-${{ github.run_id }}
