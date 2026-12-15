@@ -149,7 +149,7 @@ TS_BIG_MCAP = 10000       # 억, 시총 1조 이상 -> 시총 대비 거래대�
 TS_BIG_RATIO = 15.0
 TS_SMALL_MCAP = 5000      # 억, 시총 5,000억 미만 -> 80% 이상
 TS_SMALL_RATIO = 80.0
-TS_MID_RATIO = 15.0       # 5,000억~1조 구간: 지침에 없음. 사용자 확인 전까지 1조 이상 기준(15%) 적용
+TS_MID_RATIO = 40.0       # 5,000억~1조 구간 (사용자 2026-12-15 확정)
 
 
 def ts_required(mcap):
