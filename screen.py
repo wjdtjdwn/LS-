@@ -160,6 +160,91 @@ def ts_required(mcap):
     return TS_MID_RATIO
 
 
+LEAD_THEMES = 3     # 테마 상승률 상위 3 (사용자 지침: 섹터 상승률 3위 안)
+LEAD_INDS = 3       # 업종 상승률 상위 3
+PEER_CHG = 5.0      # 같은 그룹 동반 상승 기준
+PEER_MIN = 2        # 본인 제외 동반 상승 종목 수
+
+
+NARRATIVE_PROMPT = """너는 한국 주식 전략 리서치 보조다. 아래 종목이 오늘 '탑스탁' 후보로 포착됐다.
+탑스탁 = 상승 강도와 파급력이 시장 최고인 주도주. 재료의 체급이 커야 한다:
+- 통과: 글로벌 대형 이벤트, 섹터 전체를 끌어올리는 현실 세계의 흐름(내러티브), 회사 가치를 다시 매기게 하는 실적 서프라이즈
+- 제외: 단순 공급계약, 테마 편입, 루머, 정치 테마, 주식병합·거래재개 같은 일회성 재료
+기준 사례: 2026년 11월 해커들이 정부기관부터 증권사·코인거래소까지 연이어 털면서 보안이 국가·금융 전체의 필수 투자로 떠올랐고, 그 섹터의 대장이 안랩과 지니언스였다. 이런 식으로 "어떤 사건/흐름 → 왜 섹터 전체에 돈이 몰리는지 → 이 종목이 왜 대장인지"를 설명해야 한다.
+
+종목: {name}
+소속 주도 섹터: {group} ({kind} {chg:+.1f}%, 섹터 내 등락률 {rank}위), 동반 +5% 종목: {peers}
+종목 뉴스 제목:
+{news}
+동반 종목 뉴스 제목:
+{peer_news}
+
+아래 형식 그대로, 한자 없이, 뉴스 제목에 근거해서만 답하라. 근거가 부족하면 그렇다고 써라.
+체급: 통과 또는 제외
+재료: (한 줄, 재료 종류와 체급 판단 이유)
+내러티브: (2~3문장. 사건/흐름 → 섹터 전체 수급 → 이 종목이 대장인 이유)"""
+
+
+def narrative(name, g, nw, peer_news):
+    """ANTHROPIC_API_KEY가 있으면 Claude로 재료 체급 판단 + 섹터 내러티브 작성"""
+    if not os.environ.get('ANTHROPIC_API_KEY'):
+        return None
+    try:
+        import anthropic
+        client = anthropic.Anthropic()
+        prompt = NARRATIVE_PROMPT.format(
+            name=name, group=g['group'], kind=g['kind'], chg=g['chg'], rank=g.get('rank_in_group', '-'),
+            peers=', '.join(g['peer_names']) or '없음',
+            news='\n'.join('- ' + n[9:] for n in nw) or '- 없음',
+            peer_news='\n'.join('- ' + n[9:] for n in peer_news[:8]) or '- 없음')
+        r = client.beta.messages.create(
+            model='claude-opus-5-5', max_tokens=2000,
+            output_config={'effort': 'low'},
+            betas=['server-side-fallback-2026-07-01'], fallbacks='default',
+            messages=[{'role': 'user', 'content': prompt}])
+        if r.stop_reason == 'refusal':
+            return None
+        text = ''.join(b.text for b in r.content if b.type == 'text')
+        out = {}
+        for line in text.splitlines():
+            for k, key in (('체급:', 'verdict'), ('재료:', 'material'), ('내러티브:', 'story')):
+                if line.strip().startswith(k):
+                    out[key] = line.split(':', 1)[1].strip()
+        if out.get('verdict', '').startswith('통과'):
+            out['verdict'] = '통과'
+        elif out.get('verdict', '').startswith('제외'):
+            out['verdict'] = '제외'
+        return out or None
+    except Exception as e:
+        print('narrative error', e, file=sys.stderr)
+        return None
+
+
+def leading_groups():
+    """code -> [(그룹명, 그룹 등락률, 동반 +5% 종목 수(본인 제외), 동반 종목명들)]"""
+    res = {}
+    for kind, n in (('theme', LEAD_THEMES), ('industry', LEAD_INDS)):
+        gs = []
+        for pg in range(1, 10):
+            g = get(f'https://m.stock.naver.com/api/stocks/{kind}?page={pg}&pageSize=100').get('groups', [])
+            gs += g
+            if len(g) < 100:
+                break
+        gs = [g for g in gs if g['totalCount'] >= 3]
+        gs.sort(key=lambda g: -num(g['changeRate']))
+        for g in gs[:n]:
+            st = get(f"https://m.stock.naver.com/api/stocks/{kind}/{g['no']}?page=1&pageSize=100").get('stocks', [])
+            st.sort(key=lambda x: -num(x['fluctuationsRatio']))
+            ups = [(x['itemCode'], x['stockName'], num(x['fluctuationsRatio'])) for x in st if num(x['fluctuationsRatio']) >= PEER_CHG]
+            for rank, x in enumerate(st, 1):
+                peers = [(c, nm, ch) for c, nm, ch in ups if c != x['itemCode']]
+                res.setdefault(x['itemCode'], []).append(
+                    {'group': g['name'], 'kind': '테마' if kind == 'theme' else '업종', 'chg': num(g['changeRate']),
+                     'rank_in_group': rank, 'peers': len(peers), 'peer_names': [nm for _, nm, _ in peers[:4]],
+                     'peer_codes': [c for c, _, _ in peers[:3]]})
+    return res
+
+
 def screen():
     now = dt.datetime.now(KST)
     today, hm = now.strftime('%Y%m%d'), now.strftime('%H%M')
@@ -167,6 +252,7 @@ def screen():
     sent = st['sent'].setdefault(today, [])
     idx = {m: index_chg(m) for m in ('KOSPI', 'KOSDAQ')}
     alerts = []
+    lead = None
     for mkt in ('KOSPI', 'KOSDAQ'):
         for pg in range(1, 30):
             lst = get(f'https://m.stock.naver.com/api/stocks/up/{mkt}?page={pg}&pageSize=100').get('stocks', [])
@@ -184,14 +270,27 @@ def screen():
                 need = ts_required(mcap_prev)
                 if ratio < need:
                     continue
+                if lead is None:
+                    lead = leading_groups()
+                groups = lead.get(code, [])
+                if not groups:
+                    continue                                   # 상승률 3위 안 섹터 소속이 아니면 제외
+                groups.sort(key=lambda g: (g['kind'] != '테마', -g['peers']))
                 try:
                     q = quote(code)
                 except Exception:
                     continue
-                alerts.append({'type': 'ts', 'code': code, 'name': q['name'], 'market': mkt, 'chg': chg,
+                nw = news(code, today)
+                peer_news = []
+                for pc in groups[0].get('peer_codes', []):
+                    peer_news += news(pc, today, 3)
+                nar = narrative(q['name'], groups[0], nw, peer_news)
+                if nar and nar.get('verdict') == '제외':
+                    continue                                   # 재료 체급 미달 (일회성 재료)
+                alerts.append({'type': 'ts', 'sector': groups[0], 'index_chg': idx.get(mkt), 'narrative': nar, 'code': code, 'name': q['name'], 'market': mkt, 'chg': chg,
                                'mcap_prev': round(mcap_prev), 'tv': round(tv), 'ratio': round(ratio, 1), 'need': need,
                                'flows_prev': q['flows'], 'price': q['price'],
-                               'news': news(code, today), 'dart': dart_recent(code, today)})
+                               'news': nw, 'dart': dart_recent(code, today)})
             if len(lst) < 100 or (lst and num(lst[-1]['fluctuationsRatio']) <= 0):
                 break
     save_state(st)
@@ -325,6 +424,11 @@ def format_alerts(p):
               f"<b>등락률</b> : {a['chg']:+.2f}%",
               f"<b>시가총액</b> : {_eok(a['mcap_prev'])} (전일 기준)",
               f"<b>시총 대비 거래대금</b> : {a['ratio']}%  (거래대금 {_eok(a['tv'])}, 기준 {a['need']:.0f}% 이상)",
+              f"<b>주도 섹터</b> : {_esc(a['sector']['group'])} ({a['sector']['kind']} 상승률 상위, {a['sector']['chg']:+.1f}%)",
+              f"   동반 +5% {a['sector']['peers']}종목 : {_esc(', '.join(a['sector']['peer_names']) or '없음')}",
+              f"<b>재료 체급</b> : {_esc((a.get('narrative') or {}).get('material', '자동 판단 미설정 (아래 상승 이유 확인)'))}",
+              '', '<b>섹터 내러티브</b>',
+              f"{_esc((a.get('narrative') or {}).get('story', '자동 작성 미설정'))}",
               '', f"<b>수급</b>" + (f" ({fday[4:6]}/{fday[6:]} 확정)" if fday else '')] + flines + \
              ['', '<b>상승 이유</b>'] + ([f"· {r}" for r in reasons] or ['· 관련 뉴스·공시 없음']) + ['']
     return '\n'.join(L).strip()
@@ -341,6 +445,54 @@ def auto():
     path = os.path.join(BASE, 'auto_msg.html')
     open(path, 'w').write(format_alerts(p))
     send(path)
+
+
+D2_LOW_PCT = -2.3   # 안랩 11/26(11/25 분출 다음날) 하루 최저가가 전일 종가 대비 -2.3%
+
+
+def d2():
+    """전일 탑스탁 알림 종목 이튿날 검증 (09:15 기준, 09:20 전 발송)"""
+    now = dt.datetime.now(KST)
+    today = now.strftime('%Y%m%d')
+    st = load_state()
+    prev = sorted(k for k in st['d1'] if k < today)
+    if not prev or not st['d1'][prev[-1]]:
+        print('no d1'); return
+    pday = prev[-1]
+    rows = []
+    for code, c in st['d1'][pday].items():
+        m = get(f'https://api.stock.naver.com/chart/domestic/item/{code}/minute?startDateTime={today}0900&endDateTime={today}0915')
+        m = [x for x in m if x['localDateTime'][8:12] <= '0915']
+        q = quote(code)
+        if not m:
+            continue
+        pc = q['prev']
+        op = m[0]['openPrice']
+        now_px = m[-1]['currentPrice']
+        hi = max(x['highPrice'] for x in m)
+        lo = min(x['lowPrice'] for x in m)
+        ok = now_px >= pc * (1 + D2_LOW_PCT / 100) and now_px >= op
+        rows.append({'code': code, 'name': q['name'], 'ok': ok, 'open': (op / pc - 1) * 100, 'now': (now_px / pc - 1) * 100,
+                     'hi': (hi / pc - 1) * 100, 'lo': (lo / pc - 1) * 100})
+        if ok:
+            st['verified'][code] = {'name': q['name'], 'since': today, 'peak': 0}
+    save_state(st)
+    if not rows:
+        print('no rows'); return
+    SEP = '━━━━━━━━━━━━━━'
+    L = [f"🔎 <b>탑스탁 이튿날 검증</b>  |  {today[4:6]}/{today[6:]} 09:15 기준",
+         f"대상 : {pday[4:6]}/{pday[6:]} 탑스탁 알림 종목", '',
+         '통과 조건 (둘 다 충족)',
+         f'· 09:15 주가가 전일 종가 대비 {D2_LOW_PCT}% 이상',
+         '· 09:15 주가가 시가 이상 (밀리지 않고 위로 가는 중)', '']
+    for r in sorted(rows, key=lambda r: not r['ok']):
+        L += [SEP, f"{'✅ 통과' if r['ok'] else '❌ 탑스탁 제외'}  <b>{_esc(r['name'])}</b>", SEP,
+              f"· 시가 : {r['open']:+.1f}%",
+              f"· 09:15 : {r['now']:+.1f}%",
+              f"· 15분 고가 / 저가 : {r['hi']:+.1f}% / {r['lo']:+.1f}%", '']
+    path = os.path.join(BASE, 'd2_msg.html')
+    open(path, 'w').write('\n'.join(L).strip())
+    send_text(path)
 
 
 def send_text(path):
@@ -372,8 +524,8 @@ def send(path):
     sent = st['sent'].setdefault(today, [])
     for a in p['alerts']:
         sent.append(f"{a['code']}:{a['type']}")
-        if a['type'] == 'first':
-            st['d1'].setdefault(today, {})[a['code']] = {'close': a['close'], 'tv': a['tv'], 'grade': a['grade'], 'name': a['name']}
+        if a['type'] in ('first', 'ts'):
+            st['d1'].setdefault(today, {})[a['code']] = {'name': a['name'], 'alert_price': a.get('price', a.get('close'))}
         elif a['type'] == 'd2pass':
             st['verified'][a['code']] = {'name': a['name'], 'since': today, 'peak': 0}
     for k in ('sent', 'd1'):
@@ -389,6 +541,8 @@ if __name__ == '__main__':
         send(sys.argv[2])
     elif len(sys.argv) > 2 and sys.argv[1] == '--send-text':
         send_text(sys.argv[2])
+    elif len(sys.argv) > 1 and sys.argv[1] == '--d2':
+        d2()
     elif len(sys.argv) > 1 and sys.argv[1] == '--auto':
         auto()
     elif len(sys.argv) > 1 and sys.argv[1] == '--sectors':
