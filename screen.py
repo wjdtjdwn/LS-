@@ -426,9 +426,8 @@ def format_alerts(p):
               f"<b>시총 대비 거래대금</b> : {a['ratio']}%  (거래대금 {_eok(a['tv'])}, 기준 {a['need']:.0f}% 이상)",
               f"<b>주도 섹터</b> : {_esc(a['sector']['group'])} ({a['sector']['kind']} 상승률 상위, {a['sector']['chg']:+.1f}%)",
               f"   동반 +5% {a['sector']['peers']}종목 : {_esc(', '.join(a['sector']['peer_names']) or '없음')}",
-              f"<b>재료 체급</b> : {_esc((a.get('narrative') or {}).get('material', '자동 판단 미설정 (아래 상승 이유 확인)'))}",
-              '', '<b>섹터 내러티브</b>',
-              f"{_esc((a.get('narrative') or {}).get('story', '자동 작성 미설정'))}",
+              ] + ([f"<b>재료 체급</b> : {_esc(a['narrative'].get('material', ''))}", '', '<b>섹터 내러티브</b>',
+                    _esc(a['narrative'].get('story', ''))] if a.get('narrative') else []) + [
               '', f"<b>수급</b>" + (f" ({fday[4:6]}/{fday[6:]} 확정)" if fday else '')] + flines + \
              ['', '<b>상승 이유</b>'] + ([f"· {r}" for r in reasons] or ['· 관련 뉴스·공시 없음']) + ['']
     return '\n'.join(L).strip()
@@ -525,7 +524,11 @@ def send(path):
     for a in p['alerts']:
         sent.append(f"{a['code']}:{a['type']}")
         if a['type'] in ('first', 'ts'):
-            st['d1'].setdefault(today, {})[a['code']] = {'name': a['name'], 'alert_price': a.get('price', a.get('close'))}
+            st['d1'].setdefault(today, {})[a['code']] = {'name': a['name'], 'alert_price': a.get('price', a.get('close')),
+                                                         'time': p.get('time'), 'chg': a.get('chg'),
+                                                         'sector': (a.get('sector') or {}).get('group'),
+                                                         'peers': (a.get('sector') or {}).get('peer_names', []),
+                                                         'news': [n[9:] for n in a.get('news', [])[:4]]}
         elif a['type'] == 'd2pass':
             st['verified'][a['code']] = {'name': a['name'], 'since': today, 'peak': 0}
     for k in ('sent', 'd1'):
