@@ -183,7 +183,7 @@ def screen():
                 continue
             alerts.append({'type': 'first', 'code': code, 'name': q['name'], 'market': mkt,
                            'grade': 'S' if pos >= S_CLOSE_POS and wick <= S_WICK else 'B',
-                           'chg': chg, 'tv': round(tv), 'tv_mcap': round(tv / mcap_prev * 100, 1), 'x20': round(x20, 1),
+                           'chg': chg, 'tv': round(tv), 'tv_mcap': round(tv / mcap_prev * 100, 1), 'x20': round(x20, 1), 'avg20': round(a20),
                            'near_high60': round(q['price'] / h60, 2), 'new_high60': q['price'] > h60,
                            'day_pos': round(pos * 100), 'wick': round(wick, 1), 'gap_open': round(gap, 1),
                            'gap_fade_warn': gap >= GAP_FADE and pos < S_CLOSE_POS,
@@ -278,7 +278,7 @@ def sectors(top=3, per=5):
     today = now.strftime('%Y%m%d')
     allg = []
     for pg in range(1, 10):
-        gs = get(f'https://m.stock.naver.com/api/stocks/theme?page={pg}&pageSize=100').get('groups', [])
+        gs = get(f'https://m.stock.naver.com/api/stocks/industry?page={pg}&pageSize=100').get('groups', [])
         allg += gs
         if len(gs) < 100:
             break
@@ -288,7 +288,7 @@ def sectors(top=3, per=5):
     def build(groups, rising):
         out = []
         for g in groups:
-            st = get(f"https://m.stock.naver.com/api/stocks/theme/{g['no']}?page=1&pageSize=100").get('stocks', [])
+            st = get(f"https://m.stock.naver.com/api/stocks/industry/{g['no']}?page=1&pageSize=100").get('stocks', [])
             st = [x for x in st if x.get('stockEndType') == 'stock']
             st.sort(key=lambda x: -num(x['fluctuationsRatio']) if rising else num(x['fluctuationsRatio']))
             out.append({'theme': g['name'], 'chg': num(g['changeRate']), 'rise': g['riseCount'], 'fall': g['fallCount'],
@@ -315,6 +315,61 @@ def _esc(t):
     return t.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
 
 
+def _flow(a):
+    f = (a.get('flows_prev') or [{}])[0]
+    if not f:
+        return None
+    return f"전일 수급 외국인 {f.get('foreignerPureBuyQuant','-')}주 / 기관 {f.get('organPureBuyQuant','-')}주"
+
+
+def _ck(ok):
+    return '✅' if ok else '❌'
+
+
+def format_alerts(p):
+    hm = p['time'][:2] + ':' + p['time'][2:]
+    idx = p['index']
+    SEP = '━━━━━━━━━━━━━━'
+    L = [f"🚀 <b>탑스탁 포착</b>  |  {p['date'][4:6]}/{p['date'][6:]} {hm}",
+         f"코스피 {idx.get('KOSPI') or 0:+.1f}%  ·  코스닥 {idx.get('KOSDAQ') or 0:+.1f}%", '']
+    n = 0
+    for a in p['alerts']:
+        n += 1
+        nm = _esc(a['name'])
+        reasons = [_esc(x[9:]) for x in a.get('news', [])[:2]] + [_esc('공시: ' + x[9:]) for x in a.get('dart', [])[:1]]
+        if a['type'] == 'first':
+            L += [SEP, f"<b>{n}. {nm} ({a['chg']:+.1f}%)</b>  첫 발산", SEP, '', '<b>[탑스탁 조건 체크]</b>',
+                  f"{_ck(a['chg'] >= MIN_CHG)} 등락률 +{MIN_CHG:.0f}% 이상 : {a['chg']:+.1f}%",
+                  f"{_ck(a['mcap_prev'] >= MIN_MCAP)} 시총 {MIN_MCAP:,}억 이상 : {a['mcap_prev']:,}억 (전일)",
+                  f"{_ck(a['tv'] >= MIN_TV_ABS)} 거래대금 {MIN_TV_ABS:,}억 이상 : {a['tv']:,}억",
+                  f"{_ck(a['tv_mcap'] >= MIN_TV_MCAP)} 시총 대비 거래대금 {MIN_TV_MCAP:.0f}% 이상 : {a['tv_mcap']}%",
+                  f"{_ck(a['x20'] >= MIN_TV_X20)} 20일 평균 대비 {MIN_TV_X20}배 이상 : {a['x20']}배 (평균 {a.get('avg20', 0):,}억)",
+                  f"{_ck(a['near_high60'] >= MIN_NEAR_HIGH60)} 60일 고가 부근 : {'신고가 돌파' if a['new_high60'] else str(int(a['near_high60'] * 100)) + '% 수준'}",
+                  f"{_ck(a['day_pos'] >= S_CLOSE_POS * 100)} 고가권 유지 (일중 위치 90% 이상) : {a['day_pos']}%",
+                  f"{_ck(a['wick'] <= S_WICK)} 윗꼬리 {S_WICK:.0f}% 이하 : {a['wick']}%",
+                  '', '<b>[참고]</b>',
+                  f"· 시가 출발 {a['gap_open']:+.1f}%  ·  직전 20일 {a['ret20']:+d}%"]
+            if a.get('gap_fade_warn'):
+                L.append('· ⚠️ 시가 +15% 이상 갭 출발 후 밀림 (실패 사례 패턴)')
+            if _flow(a):
+                L.append('· ' + _flow(a))
+        elif a['type'] in ('d2pass', 'd2fail'):
+            title = '이튿날 검증 통과' if a['type'] == 'd2pass' else '이튿날 검증 실패'
+            L += [SEP, f"<b>{n}. {nm} ({a['chg']:+.1f}%)</b>  {title}", SEP, '',
+                  f"<b>[이튿날 검증]</b>  발산일 {a['d1_date'][4:6]}/{a['d1_date'][6:]}",
+                  f"{_ck(a['chg'] >= 0)} 등락률 0% 이상 : {a['chg']:+.1f}%",
+                  f"{_ck(a['low_vs_d1'] >= D2_LOW)} 저가가 발산일 종가 대비 {D2_LOW}% 이내 : {a['low_vs_d1']:+.1f}%",
+                  f"{_ck(a['tv_vs_d1'] >= D2_TV)} 거래대금 발산일의 {D2_TV}배 이상 : {a['tv_vs_d1']}배"]
+        else:
+            L += [SEP, f"<b>{n}. {nm}</b>  낙폭과대 (탑스탁 눌림)", SEP, '',
+                  f"· 고점 {a['peak']:,.0f}원 → 현재 {a['price']:,.0f}원 ({a['drawdown']}%)",
+                  f"· 반등 목표 (낙폭 절반) : {a['target']:,}원, 1회만"]
+        L += ['', '<b>[상승 이유]</b>' if a['type'] != 'dip' else '<b>[관련 뉴스]</b>']
+        L += [f"· {r}" for r in reasons] or ['· 관련 뉴스·공시 없음']
+        L.append('')
+    return '\n'.join(L).strip()
+
+
 def auto():
     """스캔 → 자동 포맷 → 발송 (GitHub Actions용)"""
     import io, contextlib
@@ -323,34 +378,8 @@ def auto():
     p = json.load(open(PENDING))
     if not p['alerts']:
         print('no alerts'); return
-    hm = p['time'][:2] + ':' + p['time'][2:]
-    idx = p['index']
-    L = [f"🚀 <b>탑스탁 알림</b>  {p['date'][4:6]}/{p['date'][6:]} {hm}",
-         f"코스피 {idx.get('KOSPI', 0):+.1f}% · 코스닥 {idx.get('KOSDAQ', 0):+.1f}%", '']
-    sec = {'first': '🚀 첫 발산', 'd2pass': '✅ 이튿날 검증 통과', 'd2fail': '⚠️ 이튿날 검증 실패', 'dip': '📉 낙폭과대 (탑스탁 눌림)'}
-    for t, title in sec.items():
-        al = [a for a in p['alerts'] if a['type'] == t]
-        if not al:
-            continue
-        L += ['━━━━━━━━━━━━', f'<b>{title}</b>', '']
-        for a in al:
-            nm = _esc(a['name'])
-            if t == 'first':
-                warn = ' ⚠️갭출발 후 밀림' if a['gap_fade_warn'] else ''
-                L += [f"<b>{nm}</b> {a['chg']:+.1f}% <b>[{a['grade']}급]</b>{warn}",
-                      f"├ 대금 {a['tv']:,}억 · 시총 대비 {a['tv_mcap']}% · 20일평균 {a['x20']}배",
-                      f"├ {'60일 신고가' if a['new_high60'] else '60일 고가 ' + str(int(a['near_high60'] * 100)) + '%'} · 일중위치 {a['day_pos']}% · 윗꼬리 {a['wick']}% · 직전20일 {a['ret20']:+d}%",
-                      f"└ 💡 {_esc(_reason(a))}", '']
-            elif t in ('d2pass', 'd2fail'):
-                L += [f"<b>{nm}</b> {a['chg']:+.1f}% (발산일 {a['d1_date'][4:6]}/{a['d1_date'][6:]}, {a.get('grade_d1')}급)",
-                      f"├ 저가 vs 발산일 종가 {a['low_vs_d1']:+.1f}% · 대금 발산일 대비 {a['tv_vs_d1']}배",
-                      f"└ 💡 {_esc(_reason(a))}", '']
-            else:
-                L += [f"<b>{nm}</b> 고점 대비 {a['drawdown']}%",
-                      f"├ 고점 {a['peak']:,.0f} → 현재 {a['price']:,.0f} · 반등 목표(낙폭 절반) {a['target']:,}",
-                      f"└ 💡 {_esc(_reason(a))}", '']
     path = os.path.join(BASE, 'auto_msg.html')
-    open(path, 'w').write('\n'.join(L).strip())
+    open(path, 'w').write(format_alerts(p))
     send(path)
 
 
