@@ -1,9 +1,10 @@
 name: topstock-alert
 on:
   schedule:
-    # 한국시간 평일 09:00~15:30, 5분마다 (UTC 00:00~06:30)
-    - cron: '*/5 0-5 * * 1-5'
-    - cron: '0-30/5 6 * * 1-5'
+    # GitHub 예약 실행은 1시간 가까이 밀릴 수 있어, 한 번 시작하면 장중 내내 5분마다 스캔하는 방식.
+    # 한국시간 08:30부터 30분마다 시작 시도 (이미 돌고 있으면 대기 후 이어받음)
+    - cron: '30 23 * * 0-4'
+    - cron: '*/30 0-6 * * 1-5'
   workflow_dispatch: {}
 permissions:
   contents: write
@@ -13,26 +14,31 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
       - name: 준비
         run: pip install -q anthropic
-      - name: 탑스탁 스캔 & 텔레그램 발송
+      - name: 장중 5분마다 탑스탁 스캔 & 텔레그램 발송
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: python3 screen.py --auto
-      - name: 알림 기록 저장 (중복 방지·이튿날 검증용)
-        if: always()
         run: |
-          if [ -n "$(git status --porcelain state.json)" ]; then
-            git config user.name "signal-bot"
-            git config user.email "signal-bot@users.noreply.github.com"
-            git add state.json
-            git commit -m "state update"
+          git config user.name "signal-bot"
+          git config user.email "signal-bot@users.noreply.github.com"
+          START=$(date +%s)
+          kst() { TZ=Asia/Seoul date +%H%M; }
+          while true; do
+            NOW=$(kst)
+            [ "$NOW" \> "1531" ] && break
+            [ $(( $(date +%s) - START )) -gt 20100 ] && break   # 약 5시간 35분 후 다음 실행에 넘김
+            if [ "$NOW" \< "0900" ]; then sleep 60; continue; fi
             git pull --rebase -q || true
-            git push || true
-          fi
+            timeout 280 python3 screen.py --auto || echo "scan error"
+            if [ -n "$(git status --porcelain state.json)" ]; then
+              git add state.json && git commit -qm "state update" && (git pull --rebase -q || true) && (git push -q || true)
+            fi
+            sleep $(( 300 - $(date +%s) % 300 ))
+          done
