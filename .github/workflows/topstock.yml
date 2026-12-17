@@ -5,7 +5,12 @@ on:
     # 한국시간 08:30부터 30분마다 시작 시도 (이미 돌고 있으면 대기 후 이어받음)
     - cron: '30 23 * * 0-4'
     - cron: '*/30 0-6 * * 1-5'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      ping:
+        description: '연결 확인 메시지 보내기'
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -29,6 +34,7 @@ jobs:
           git config user.name "signal-bot"
           git config user.email "signal-bot@users.noreply.github.com"
           if [ -z "$TELEGRAM_BOT_TOKEN" ]; then echo "TELEGRAM_BOT_TOKEN 시크릿이 비어 있음"; exit 1; fi
+          if [ "${{ inputs.ping }}" = "true" ]; then printf "✅ <b>GitHub 탑스탁 스캔 연결 확인</b>\n텔레그램 토큰 정상, 장중 5분마다 스캔합니다." > ping.html && python3 screen.py --send-text ping.html; fi
           START=$(date +%s)
           kst() { TZ=Asia/Seoul date +%H%M; }
           while true; do
