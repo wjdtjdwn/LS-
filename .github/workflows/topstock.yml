@@ -28,6 +28,7 @@ jobs:
         run: |
           git config user.name "signal-bot"
           git config user.email "signal-bot@users.noreply.github.com"
+          if [ -z "$TELEGRAM_BOT_TOKEN" ]; then echo "TELEGRAM_BOT_TOKEN 시크릿이 비어 있음"; exit 1; fi
           START=$(date +%s)
           kst() { TZ=Asia/Seoul date +%H%M; }
           while true; do
