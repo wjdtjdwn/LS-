@@ -494,12 +494,25 @@ def d2():
     send_text(path)
 
 
+def _chunks(text, limit=3800):
+    """줄 단위로 나눠 HTML 태그가 잘리지 않게 함"""
+    out, cur = [], ''
+    for line in text.split('\n'):
+        if cur and len(cur) + len(line) + 1 > limit:
+            out.append(cur); cur = line
+        else:
+            cur = cur + '\n' + line if cur else line
+    if cur:
+        out.append(cur)
+    return out
+
+
 def send_text(path):
     if not TOKEN:
         sys.exit('TELEGRAM_BOT_TOKEN 환경변수가 없습니다')
     text = open(path).read().strip()
-    for i in range(0, len(text), 3800):
-        data = urllib.parse.urlencode({'chat_id': CHAT, 'text': text[i:i + 3800], 'parse_mode': 'HTML',
+    for chunk in _chunks(text):
+        data = urllib.parse.urlencode({'chat_id': CHAT, 'text': chunk, 'parse_mode': 'HTML',
                                        'disable_web_page_preview': 'true'}).encode()
         r = json.loads(urllib.request.urlopen(f'https://api.telegram.org/bot{TOKEN}/sendMessage', data, timeout=20).read())
         if not r.get('ok'):
@@ -511,8 +524,8 @@ def send(path):
     if not TOKEN:
         sys.exit('TELEGRAM_BOT_TOKEN 환경변수가 없습니다')
     text = open(path).read().strip()
-    for i in range(0, len(text), 3800):
-        data = urllib.parse.urlencode({'chat_id': CHAT, 'text': text[i:i + 3800], 'parse_mode': 'HTML',
+    for chunk in _chunks(text):
+        data = urllib.parse.urlencode({'chat_id': CHAT, 'text': chunk, 'parse_mode': 'HTML',
                                        'disable_web_page_preview': 'true'}).encode()
         r = json.loads(urllib.request.urlopen(f'https://api.telegram.org/bot{TOKEN}/sendMessage', data, timeout=20).read())
         if not r.get('ok'):
