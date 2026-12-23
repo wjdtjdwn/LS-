@@ -250,6 +250,7 @@ def screen():
     today, hm = now.strftime('%Y%m%d'), now.strftime('%H%M')
     st = load_state()
     sent = st['sent'].setdefault(today, [])
+    first = st.get('first', {})   # 종목별 첫 탑스탁 포착일: 한 번 포착·이튿날 검증하면 끝, 다시 알리지 않음
     idx = {m: index_chg(m) for m in ('KOSPI', 'KOSDAQ')}
     alerts = []
     lead = None
@@ -260,6 +261,8 @@ def screen():
                 code, chg = s['itemCode'], num(s['fluctuationsRatio'])
                 if chg <= 0 or s.get('stockEndType') != 'stock' or f'{code}:ts' in sent:
                     continue
+                if first.get(code, today) < today:
+                    continue                                   # 이미 지난 거래일에 포착·검증한 종목
                 if not code.endswith('0') or s['stockName'].endswith(('우', '우B', '우C')):
                     continue                                   # 우선주 제외
                 tv = num(s['accumulatedTradingValue']) / 100   # 억
@@ -446,11 +449,12 @@ def auto():
     send(path)
 
 
+D2_HM = '0910'      # 사용자 12/23: 2일차 장 시작 10분 이내 검증
 D2_LOW_PCT = -2.3   # 안랩 11/26(11/25 분출 다음날) 하루 최저가가 전일 종가 대비 -2.3%
 
 
 def d2():
-    """전일 탑스탁 알림 종목 이튿날 검증 (09:15 기준, 09:20 전 발송)"""
+    """전일 탑스탁 알림 종목 이튿날 검증 (09:10 기준, 한 종목당 한 번)"""
     now = dt.datetime.now(KST)
     today = now.strftime('%Y%m%d')
     st = load_state()
@@ -460,8 +464,10 @@ def d2():
     pday = prev[-1]
     rows = []
     for code, c in st['d1'][pday].items():
-        m = get(f'https://api.stock.naver.com/chart/domestic/item/{code}/minute?startDateTime={today}0900&endDateTime={today}0915')
-        m = [x for x in m if x['localDateTime'][8:12] <= '0915']
+        if st.get('first', {}).get(code, pday) < pday:
+            continue                                   # 첫 포착일 다음 거래일에만 검증
+        m = get(f'https://api.stock.naver.com/chart/domestic/item/{code}/minute?startDateTime={today}0900&endDateTime={today}{D2_HM}')
+        m = [x for x in m if x['localDateTime'][8:12] <= D2_HM]
         q = quote(code)
         if not m:
             continue
@@ -479,16 +485,16 @@ def d2():
     if not rows:
         print('no rows'); return
     SEP = '━━━━━━━━━━━━━━'
-    L = [f"🔎 <b>탑스탁 이튿날 검증</b>  |  {today[4:6]}/{today[6:]} 09:15 기준",
+    L = [f"🔎 <b>탑스탁 이튿날 검증</b>  |  {today[4:6]}/{today[6:]} {D2_HM[:2]}:{D2_HM[2:]} 기준",
          f"대상 : {pday[4:6]}/{pday[6:]} 탑스탁 알림 종목", '',
          '통과 조건 (둘 다 충족)',
-         f'· 09:15 주가가 전일 종가 대비 {D2_LOW_PCT}% 이상',
-         '· 09:15 주가가 시가 이상 (밀리지 않고 위로 가는 중)', '']
+         f'· {D2_HM[:2]}:{D2_HM[2:]} 주가가 전일 종가 대비 {D2_LOW_PCT}% 이상',
+         f'· {D2_HM[:2]}:{D2_HM[2:]} 주가가 시가 이상 (밀리지 않고 위로 가는 중)', '']
     for r in sorted(rows, key=lambda r: not r['ok']):
         L += [SEP, f"{'✅ 통과' if r['ok'] else '❌ 탑스탁 제외'}  <b>{_esc(r['name'])}</b>", SEP,
               f"· 시가 : {r['open']:+.1f}%",
-              f"· 09:15 : {r['now']:+.1f}%",
-              f"· 15분 고가 / 저가 : {r['hi']:+.1f}% / {r['lo']:+.1f}%", '']
+              f"· {D2_HM[:2]}:{D2_HM[2:]} : {r['now']:+.1f}%",
+              f"· 장 초반 고가 / 저가 : {r['hi']:+.1f}% / {r['lo']:+.1f}%", '']
     path = os.path.join(BASE, 'd2_msg.html')
     open(path, 'w').write('\n'.join(L).strip())
     send_text(path)
@@ -537,6 +543,7 @@ def send(path):
     for a in p['alerts']:
         sent.append(f"{a['code']}:{a['type']}")
         if a['type'] in ('first', 'ts'):
+            st.setdefault('first', {}).setdefault(a['code'], today)
             st['d1'].setdefault(today, {})[a['code']] = {'name': a['name'], 'alert_price': a.get('price', a.get('close')),
                                                          'time': p.get('time'), 'chg': a.get('chg'),
                                                          'sector': (a.get('sector') or {}).get('group'),
