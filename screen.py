@@ -462,6 +462,10 @@ def d2():
     if not prev or not st['d1'][prev[-1]]:
         print('no d1'); return
     pday = prev[-1]
+    # 직전 거래일에 첫 포착된 종목만 검증 (그 사이 거래일이 있었으면 이미 검증이 끝난 것)
+    days = [x['localDate'] for x in get(f'https://api.stock.naver.com/chart/domestic/item/005930/day?startDateTime={pday}&endDateTime={today}')]
+    if [d for d in days if pday < d < today]:
+        print('no d1 (already verified)'); return
     rows = []
     for code, c in st['d1'][pday].items():
         if st.get('first', {}).get(code, pday) < pday:
