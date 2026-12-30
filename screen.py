@@ -359,7 +359,12 @@ def sectors(top=3, per=5):
     def build(groups, rising):
         out = []
         for g in groups:
-            st = get(f"https://m.stock.naver.com/api/stocks/industry/{g['no']}?page=1&pageSize=100").get('stocks', [])
+            st = []
+            for spg in range(1, 10):   # 100종목 넘는 업종(반도체 등)은 여러 페이지
+                ss = get(f"https://m.stock.naver.com/api/stocks/industry/{g['no']}?page={spg}&pageSize=100").get('stocks', [])
+                st += ss
+                if len(ss) < 100:
+                    break
             st = [x for x in st if x.get('stockEndType') == 'stock']
             st.sort(key=lambda x: -num(x['fluctuationsRatio']) if rising else num(x['fluctuationsRatio']))
             out.append({'theme': g['name'], 'chg': num(g['changeRate']), 'rise': g['riseCount'], 'fall': g['fallCount'],
