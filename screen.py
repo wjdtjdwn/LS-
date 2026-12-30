@@ -303,7 +303,8 @@ def screen():
 
 
 def nh50():
-    """50일 신고가 + 50일 신고거래량 (스터디 선배 조건). 오늘 고가 > 직전 50일 최고가, 오늘 거래량 > 직전 50일 최대 거래량."""
+    """52주 신고가 + 52주 신고거래량 (사용자 12/30 변경, 이전은 50일). 오늘 고가 > 직전 52주 최고가, 오늘 거래량 > 직전 52주 최대 거래량.
+    상장 1년이 안 된 종목은 52주 비교가 안 되므로 제외."""
     from concurrent.futures import ThreadPoolExecutor
     now = dt.datetime.now(KST)
     today = now.strftime('%Y%m%d')
@@ -320,12 +321,15 @@ def nh50():
         code = s['itemCode']
         try:
             dd = get(f'https://api.stock.naver.com/chart/domestic/item/{code}/day?startDateTime='
-                     f'{(now - dt.timedelta(days=110)).strftime("%Y%m%d")}0000&endDateTime={today}2359')
+                     f'{(now - dt.timedelta(days=372)).strftime("%Y%m%d")}0000&endDateTime={today}2359')
         except Exception:
             return None
-        if len(dd) < 51 or dd[-1]['localDate'] != today:
+        if len(dd) < 2 or dd[-1]['localDate'] != today:
             return None
-        t, past = dd[-1], dd[-51:-1]
+        start = (now - dt.timedelta(days=364)).strftime('%Y%m%d')
+        if dd[0]['localDate'] > (now - dt.timedelta(days=357)).strftime('%Y%m%d'):
+            return None                                    # 상장 1년 미만
+        t, past = dd[-1], [x for x in dd[:-1] if x['localDate'] >= start]
         if t['highPrice'] > max(x['highPrice'] for x in past) and \
            t['accumulatedTradingVolume'] > max(x['accumulatedTradingVolume'] for x in past):
             return {'code': code, 'name': s['stockName'], 'market': s['market'], 'chg': num(s['fluctuationsRatio']),
