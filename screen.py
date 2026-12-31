@@ -458,7 +458,8 @@ def auto():
     send(path)
 
 
-D2_HM = '0910'      # 사용자 12/23: 2일차 장 시작 10분 이내 검증
+D2_HM = os.environ.get('D2_HM', '0910')      # 사용자 12/23: 2일차 장 시작 10분 이내 검증
+D2_OPEN = os.environ.get('D2_OPEN', '0900')  # 새해 첫 거래일 등 늦게 개장하는 날은 D2_OPEN=1000 D2_HM=1010
 D2_LOW_PCT = -2.3   # 안랩 11/26(11/25 분출 다음날) 하루 최저가가 전일 종가 대비 -2.3%
 
 
@@ -479,7 +480,7 @@ def d2():
     for code, c in st['d1'][pday].items():
         if st.get('first', {}).get(code, pday) < pday:
             continue                                   # 첫 포착일 다음 거래일에만 검증
-        m = get(f'https://api.stock.naver.com/chart/domestic/item/{code}/minute?startDateTime={today}0900&endDateTime={today}{D2_HM}')
+        m = get(f'https://api.stock.naver.com/chart/domestic/item/{code}/minute?startDateTime={today}{D2_OPEN}&endDateTime={today}{D2_HM}')
         m = [x for x in m if x['localDateTime'][8:12] <= D2_HM]
         q = quote(code)
         if not m:
